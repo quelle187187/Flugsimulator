@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Flugsimulator</title>
+<meta name="claude:search" content="Ein 3D-Flugsimulator fürs Handy auf Deutsch. Man startet von einer Piste, fliegt mit Steuerknüppel und Schubregler durch acht Ringe und landet wieder. Cockpit-Ansicht mit Instrumenten.">
+<style>
+:root{--ink:#10202c;--amber:#ffb020;--paper:#f4f8fa;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;overflow:hidden;background:#10202c;color:var(--paper);font:15px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+#g{position:relative;height:100%}
+canvas{width:100%;height:100%;display:block}
+#hud{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;background:#10202ccc;padding:8px 12px;border-radius:8px;font-variant-numeric:tabular-nums}
+#hud b{display:block;font-size:20px;color:var(--amber)}
+#msg{position:absolute;top:72px;left:16px;right:16px;text-align:center;text-shadow:0 1px 3px #000;font-weight:600;pointer-events:none}
+#stick,#thr{position:absolute;bottom:20px;width:130px;height:130px;border-radius:50%;background:#10202c88;border:2px solid #f4f8fa88}
+#stick{right:20px}#thr{left:20px}
+#knob,#knobL{pointer-events:none;position:absolute;left:38px;top:38px;width:50px;height:50px;border-radius:50%;background:var(--amber)}
+#stick span,#thr span{position:absolute;width:100%;text-align:center;bottom:134px;font-size:12px;text-shadow:0 1px 2px #000}
+#start{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:24px;background:#10202ce8}
+h1{font-size:34px;margin:0 0 8px}p{max-width:32ch;line-height:1.5}
+button{font:600 18px system-ui;padding:14px 32px;border:0;border-radius:8px;background:var(--amber);color:var(--ink)}
+</style></head><body><div id="g">
+<canvas id="c"></canvas>
+<div id="hud"><div>Tempo<b id="v">0</b></div><div>Höhe<b id="a">0</b></div><div>Ringe<b id="r">0/8</b></div><div>Piste<b id="d">↑</b></div></div>
+<div id="msg"></div>
+<div style="position:absolute;bottom:2px;left:0;right:0;text-align:center;font-size:9px;text-shadow:0 1px 2px #000"><a style="color:inherit" href="https://s2maps.eu">Sentinel-2 cloudless – https://s2maps.eu</a> by <a style="color:inherit" href="https://eox.at">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2016 &amp; 2017) · Höhen: AWS Terrain Tiles</div>
+<div id="stick"><span>Höhe / Quer</span><div id="knob"></div></div>
+<div id="thr"><span>Gas / Seite</span><div id="knobL"></div></div>
+<div id="start"><h1 id="h">Flugsimulator</h1>
+<p id="t">Mode 2: links Gas und Seitenruder, rechts Höhen- und Querruder. Gas links ganz nach oben, ab Tempo 110 den rechten Knüppel nach unten ziehen. Flieg durch alle 8 Ringe und lande wieder auf der Piste.</p>
+<button id="b">Flug starten</button></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),c=$('c');
+let W,H,F,p,thr=0,sx=0,sy=0,rud=0,run=false,rings,got,note='',noteT=0,keys={};
+const R=[[0,80,2300],[250,160,3300],[0,240,4200],[-400,300,3200],[-400,280,1200],[-350,250,-800],[0,180,-1900],[0,70,-800]];
+function reset(){p={x:0,y:3,z:0,h:0,pt:0,rl:0,v:0,air:false};thr=0;got=0;rings=R;setThr(0);note='';noteT=0}
+function setThr(t){thr=Math.max(0,Math.min(1,t));knob()}
+const V=THREE,ren=new V.WebGLRenderer({canvas:c,antialias:true,powerPreference:'high-performance'});
+ren.setPixelRatio(Math.min(devicePixelRatio||1,1.75));ren.shadowMap.enabled=true;ren.shadowMap.type=V.PCFSoftShadowMap;
+const scene=new V.Scene(),camera=new V.PerspectiveCamera(65,1,3,40000),sunDir=new V.Vector3(-.5,.3,.8).normalize();
+scene.fog=new V.FogExp2(0xb5cbe0,.000055);
+function size(){W=c.clientWidth;H=c.clientHeight;ren.setSize(W,H,false);camera.aspect=W/H;camera.fov=W<H?80:62;camera.updateProjectionMatrix()}
+addEventListener('resize',size);
+const sky=new V.Mesh(new V.SphereGeometry(30000,32,16),new V.ShaderMaterial({side:V.BackSide,depthWrite:false,fog:false,uniforms:{s:{value:sunDir}},
+vertexShader:'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+fragmentShader:'varying vec3 d;uniform vec3 s;void main(){float h=max(d.y,0.);vec3 c=mix(vec3(.71,.80,.88),vec3(.45,.63,.86),smoothstep(0.,.18,h));c=mix(c,vec3(.14,.34,.70),smoothstep(.15,.8,h));float a=max(dot(normalize(d),s),0.);c+=vec3(1.,.55,.2)*pow(a,12.)*.45+vec3(1.,.9,.7)*smoothstep(.9990,.9996,a);gl_FragColor=vec4(c,1.);}'}));
+scene.add(sky,new V.HemisphereLight(0xaabfff,0x4a3a2a,.65));
+const sun=new V.DirectionalLight(0xfff0dd,1.1);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-60,right:60,top:60,bottom:-60,far:900});scene.add(sun,sun.target);
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const mat=(col,o)=>new V.MeshLambertMaterial(Object.assign({color:col},o));
+function mesh(geo,m,x,y,z,parent){const o=new V.Mesh(geo,m);o.position.set(x,y,z);(parent||scene).add(o);return o}
+const flat=(w,l,m,x,y,z)=>{const o=mesh(new V.PlaneGeometry(w,l),m,x,y,z);o.rotation.x=-Math.PI/2;o.receiveShadow=true;return o};
+const Z=13,LAT=47.2602,LON=11.3439,TH=80*Math.PI/180,CT=Math.cos(TH),ST=Math.sin(TH),BASE=581,
+MX=111320*Math.cos(LAT*Math.PI/180),MY=111132,LAT0=LAT-900*CT/MY,LON0=LON-900*ST/MX,NT=2**Z,elev={};
+const tx=lon=>(lon+180)/360*NT,ty=lat=>{const r=lat*Math.PI/180;return(1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*NT};
+function raw(u,v){const i=Math.floor(u),j=Math.floor(v),e=elev[i+'/'+j];if(!e)return BASE;
+const a=Math.min(254.99,(u-i)*256),b=Math.min(254.99,(v-j)*256),k=a|0,l=b|0,f=a-k,g=b-l,n=l*256+k;
+return(e[n]*(1-f)+e[n+1]*f)*(1-g)+(e[n+256]*(1-f)+e[n+257]*f)*g}
+function flatten(h,x,z){const d=Math.hypot(Math.max(0,Math.abs(x)-120),Math.max(0,-250-z,z-2100));return(h-BASE)*Math.min(1,d/300)}
+function height(x,z){const east=x*CT+z*ST,north=-x*ST+z*CT;return flatten(raw(tx(LON0+east/MX),ty(LAT0+north/MY)),x,z)}
+let fertig=0,bilder=0,hoehen=0;
+const load=(url,rest=2)=>new Promise(ok=>{const i=new Image();i.crossOrigin='anonymous';let done=false;
+const ende=r=>{if(done)return;done=true;clearTimeout(t);if(r||!rest)ok(r);else setTimeout(()=>load(url,rest-1).then(ok),800)};
+const t=setTimeout(()=>ende(null),12000);i.onload=()=>ende(i);i.onerror=()=>ende(null);i.src=url});
+async function tile(i,j){
+const[dem,img]=await Promise.all([load(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${Z}/${i}/${j}.png`),load(`https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/${Z}/${j}/${i}.jpg`)]);
+const k=document.createElement('canvas');k.width=k.height=256;const q=k.getContext('2d');if(dem){hoehen++;q.drawImage(dem,0,0)}const px=q.getImageData(0,0,256,256).data,e=new Float32Array(65536);
+for(let n=0;n<65536;n++)e[n]=!dem?BASE:px[n*4]*256+px[n*4+1]+px[n*4+2]/256-32768;elev[i+'/'+j]=e;
+const geo=new V.PlaneGeometry(1,1,64,64),pos=geo.attributes.position,uv=geo.attributes.uv;
+for(let n=0;n<pos.count;n++){const u=i+uv.getX(n),v=j+1-uv.getY(n),lon=u/NT*360-180,lat=Math.atan(Math.sinh(Math.PI*(1-2*v/NT)))*180/Math.PI,
+east=(lon-LON0)*MX,north=(lat-LAT0)*MY,x=east*CT-north*ST,z=east*ST+north*CT;pos.setXYZ(n,-x,flatten(raw(u,v),x,z),z)}
+const m=new V.MeshBasicMaterial({color:0x5f7d4a,side:V.DoubleSide});
+if(img){bilder++;const t=new V.Texture(img);t.needsUpdate=true;t.anisotropy=ren.capabilities.getMaxAnisotropy();m.map=t;m.color.set(0xffffff)}
+mesh(geo,m,0,0,0);$('b').textContent='Karte lädt … '+Math.round(++fertig/63*100)+' %'}
+const jobs=[],ci=Math.floor(tx(LON)),cj=Math.floor(ty(LAT));
+for(let i=ci-4;i<=ci+4;i++)for(let j=cj-3;j<=cj+3;j++)jobs.push(tile(i,j));
+$('b').disabled=true;$('b').textContent='Karte lädt …';
+Promise.all(jobs).then(()=>{tm.forEach((o,n)=>{const r=R[n];r[1]=Math.max(r[1],height(r[0],r[2])+80);o.position.y=r[1]});$('b').disabled=false;$('b').textContent='Flug starten';
+if(bilder<63||hoehen<63)$('t').textContent+=` Hinweis: Karte unvollständig (Bilder ${bilder}/63, Höhen ${hoehen}/63). Neu laden hilft oft.`});
+flat(60,1980,mat(0x2c3036),0,1,910);
+const white=new V.MeshBasicMaterial({color:0xffffff}),lamp=new V.MeshBasicMaterial({color:0xffd27a}),lg=new V.SphereGeometry(.8,6,4);
+for(let z=-60;z<1880;z+=60){flat(2,22,white,0,1.3,z);mesh(lg,lamp,34,1.5,z);mesh(lg,lamp,-34,1.5,z)}
+const cv=document.createElement('canvas');cv.width=cv.height=128;const q=cv.getContext('2d'),g=q.createRadialGradient(64,64,0,64,64,64);
+g.addColorStop(0,'rgba(255,236,225,.85)');g.addColorStop(.5,'rgba(255,210,200,.4)');g.addColorStop(1,'rgba(255,200,200,0)');q.fillStyle=g;q.fillRect(0,0,128,128);
+const cm=new V.SpriteMaterial({map:new V.CanvasTexture(cv),depthWrite:false});
+for(let i=0;i<45;i++){const x=rnd()*7000-3500,z=rnd()*7000-3000,y=1600+rnd()*700;for(let j=0;j<5;j++){const s=new V.Sprite(cm);s.position.set(x+j*55-110,y+rnd()*35,z+rnd()*90);s.scale.set(170+rnd()*120,90+rnd()*60,1);scene.add(s)}}
+const tm=R.map((r,i)=>{const o=mesh(new V.TorusGeometry(35,2.2,10,48),new V.MeshBasicMaterial({transparent:true}),-r[0],r[1],r[2]),b=i?R[i-1]:[0,0,0];o.rotation.y=Math.atan2(b[0]-r[0],r[2]-b[2]);return o});
+const plane=new V.Group();plane.rotation.order='YXZ';scene.add(plane);
+const red=new V.MeshPhongMaterial({color:0xd8362c,shininess:80}),cream=new V.MeshPhongMaterial({color:0xf5efe2,shininess:80}),dark=mat(0x1a1e24);
+const part=(geo,m,x,y,z)=>{const o=mesh(geo,m,x,y,z,plane);o.castShadow=true;return o},box=(w,h,l)=>new V.BoxGeometry(w,h,l);
+part(new V.CylinderGeometry(.75,.25,6,16),red,0,0,-.5).rotation.x=Math.PI/2;
+part(new V.CylinderGeometry(.55,.75,1,16),cream,0,0,3).rotation.x=Math.PI/2;
+part(new V.SphereGeometry(.62,16,12),new V.MeshPhongMaterial({color:0x223a55,specular:0xffffff,shininess:120}),0,.55,.6).scale.set(1,.8,1.8);
+part(box(11,.16,1.6),cream,0,.05,.8);[-5,5].forEach(x=>part(box(1.1,.2,1.65),red,x,.06,.8));
+part(box(3.8,.12,.9),cream,0,.15,-3);part(box(.14,1.5,1),red,0,.9,-3.1);
+[-1.2,1.2,0].forEach((x,i)=>part(new V.CylinderGeometry(.35,.35,.25,12),dark,x,-1.25,i<2?.9:-2.6).rotation.z=Math.PI/2);
+const prop=part(box(3,.22,.1),dark,0,0,3.65);
+let spin=0;
+function draw(){
+const fx=-Math.sin(p.h),fz=Math.cos(p.h),pl=plane.position.set(-p.x,p.y-1.4,p.z);
+plane.rotation.set(-p.pt,-p.h,p.rl);prop.rotation.z=spin+=.15+thr*.9;
+camera.position.set(pl.x-fx*17,pl.y+5-Math.sin(p.pt)*9,pl.z-fz*17);
+camera.lookAt(pl.x+fx*14,pl.y+1.5+Math.sin(p.pt)*10,pl.z+fz*14);camera.rotateZ(-p.rl*.45);
+sky.position.copy(camera.position);sun.target.position.copy(pl);sun.position.copy(pl).addScaledVector(sunDir,400);
+tm.forEach((o,i)=>{o.visible=i>=got;o.material.color.set(i==got?0xffc421:0xbfe8ff);o.material.opacity=i==got?1:.4;o.scale.setScalar(i==got?1+Math.sin(performance.now()/200)*.05:1)});
+ren.render(scene,camera)}
+function end(title,text){run=false;$('h').textContent=title;$('t').textContent=text;$('b').textContent='Neu starten';$('start').style.display='flex'}
+const onStrip=()=>Math.abs(p.x)<32&&p.z>-85&&p.z<1900;
+function step(dt){
+const ix=sx+((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0)),iy=sy+((keys.ArrowDown?1:0)-(keys.ArrowUp?1:0));
+const yaw=rud+((keys.d?1:0)-(keys.a?1:0));
+if(keys.w)setThr(thr+dt*.6);if(keys.s)setThr(thr-dt*.6);
+p.v=Math.max(0,p.v+(thr*16-p.v*.17-Math.sin(p.pt)*9-(!p.air&&thr<.05?6:0))*dt);
+p.rl+=((p.air?ix*.9:0)-p.rl)*Math.min(1,dt*3);
+if(p.air||p.v>30)p.pt=Math.max(-.5,Math.min(.5,p.pt+iy*.6*dt));
+if(!iy)p.pt*=1-dt*.3;
+p.h+=p.air?9.8*Math.tan(p.rl)/Math.max(p.v,30)*1.6*dt:0;p.h+=yaw*(p.air?.35:.45)*dt*Math.min(1,p.v/10);
+const stall=p.air&&p.v<28;if(stall)p.pt=Math.max(-.5,p.pt-.3*dt);
+const vy=p.v*Math.sin(p.pt)-(stall?(28-p.v)*.8:0),h=p.v*Math.cos(p.pt)*dt;
+p.x+=Math.sin(p.h)*h;p.z+=Math.cos(p.h)*h;
+if(!p.air){if(p.v>30&&p.pt>.03){p.air=true}else{p.pt=Math.max(0,p.pt);if(!onStrip()&&p.v>15)return end('Von der Piste abgekommen','Lenke am Boden sanft mit dem Seitenruder (linker Knüppel) und bleib auf dem Asphalt.')}}
+if(p.air){p.y+=vy*dt;if(p.y<=3){p.y=3;
+if(!onStrip()||vy<-7||Math.abs(p.rl)>.3||p.pt<-.12)return end('Bruchlandung',onStrip()?'Lande flacher: Schub runter, Flügel gerade, kurz vor dem Boden leicht ziehen.':'Du hast neben der Piste aufgesetzt.');
+p.air=false;p.pt=0;note='Gelandet. Schub auf null zum Ausrollen.';noteT=4}}
+if(p.air&&p.y-3<height(p.x,p.z))return end('Berg getroffen','Steig früher oder bleib über dem Tal.');
+const t=rings[got];if(t&&Math.hypot(p.x-t[0],p.y-t[1],p.z-t[2])<40){got++;note=got<8?'Ring '+got+' geschafft':'Alle Ringe! Jetzt zurück und landen.';noteT=3}
+if(got==8&&!p.air&&p.v<3)end('Perfekter Flug','Alle 8 Ringe und sicher gelandet.')}
+function hud(dt){
+$('v').textContent=Math.round(p.v*3.6);$('a').textContent=Math.round(p.y-3)+' m';$('r').textContent=got+'/8';
+const arrow=(a,b)=>'↑↗→↘↓↙←↖'[(Math.round((Math.atan2(a-p.x,b-p.z)-p.h)/.785)%8+8)%8];
+$('d').textContent=arrow(0,0)+' '+(Math.hypot(p.x,p.z)/1000).toFixed(1)+' km';
+noteT-=dt;const t=rings[got];
+$('msg').textContent=p.air&&p.v<31?'Zu langsam! Mehr Schub, Nase runter':noteT>0?note:t?'Nächster Ring '+arrow(t[0],t[2])+' in '+Math.round(t[1]-3)+' m Höhe':'Zur Piste und landen'}
+let last=0;function loop(n){const dt=Math.min(.05,(n-last)/1000);last=n;if(run){step(dt);hud(dt)}draw();requestAnimationFrame(loop)}
+function drag(el,move,up){let id=null;el.onpointerdown=e=>{id=e.pointerId;el.setPointerCapture(id);move(e)};el.onpointermove=e=>{if(e.pointerId===id)move(e)};el.onpointerup=el.onpointercancel=()=>{id=null;up&&up()}}
+function knob(){$('knob').style.transform=`translate(${sx*40}px,${sy*40}px)`;$('knobL').style.transform=`translate(${rud*40}px,${(.5-thr)*80}px)`}
+drag($('stick'),e=>{const r=$('stick').getBoundingClientRect(),k=v=>Math.max(-1,Math.min(1,v/50));sx=k(e.clientX-r.left-65);sy=k(e.clientY-r.top-65);knob()},()=>{sx=sy=0;knob()});
+drag($('thr'),e=>{const r=$('thr').getBoundingClientRect();rud=Math.max(-1,Math.min(1,(e.clientX-r.left-65)/50));setThr(.5-(e.clientY-r.top-65)/80)},()=>{rud=0;knob()});
+onkeydown=e=>keys[e.key]=true;onkeyup=e=>keys[e.key]=false;
+$('b').onclick=()=>{reset();$('start').style.display='none';run=true};
+size();reset();requestAnimationFrame(loop);
+</script></body></html>
