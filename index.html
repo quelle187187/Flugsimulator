@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Flugsimulator</title>
+<meta name="claude:search" content="Ein 3D-Flugsimulator fürs Handy auf Deutsch. Man startet von einer Piste, fliegt mit Steuerknüppel und Schubregler durch acht Ringe und landet wieder. Cockpit-Ansicht mit Instrumenten.">
+<style>
+:root{--ink:#10202c;--amber:#ffb020;--paper:#f4f8fa;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;overflow:hidden;background:#10202c;color:var(--paper);font:15px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+#g{position:relative;height:100%}
+canvas{width:100%;height:100%;display:block}
+#hud{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;background:#10202ccc;padding:8px 12px;border-radius:8px;font-variant-numeric:tabular-nums}
+#hud b{display:block;font-size:20px;color:var(--amber)}
+#msg{position:absolute;top:72px;left:16px;right:16px;text-align:center;text-shadow:0 1px 3px #000;font-weight:600;pointer-events:none}
+#stick,#thr{position:absolute;bottom:20px;width:130px;height:130px;border-radius:50%;background:#10202c88;border:2px solid #f4f8fa88}
+#stick{right:20px}#thr{left:20px}
+#knob,#knobL{pointer-events:none;position:absolute;left:38px;top:38px;width:50px;height:50px;border-radius:50%;background:var(--amber)}
+#stick span,#thr span{position:absolute;width:100%;text-align:center;bottom:134px;font-size:12px;text-shadow:0 1px 2px #000}
+#start{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:24px;background:#10202ce8}
+h1{font-size:34px;margin:0 0 8px}p{max-width:32ch;line-height:1.5}
+button{font:600 18px system-ui;padding:14px 32px;border:0;border-radius:8px;background:var(--amber);color:var(--ink)}
+</style></head><body><div id="g">
+<canvas id="c"></canvas>
+<div id="hud"><div>Tempo<b id="v">0</b></div><div>Höhe<b id="a">0</b></div><div>Ringe<b id="r">0/8</b></div><div>Piste<b id="d">↑</b></div></div>
+<div id="msg"></div>
+<div id="stick"><span>Höhe / Quer</span><div id="knob"></div></div>
+<div id="thr"><span>Gas / Seite</span><div id="knobL"></div></div>
+<div id="start"><h1 id="h">Flugsimulator</h1>
+<p id="t">Mode 2: links Gas und Seitenruder, rechts Höhen- und Querruder. Gas links ganz nach oben, ab Tempo 110 den rechten Knüppel nach unten ziehen. Flieg durch alle 8 Ringe und lande wieder auf der Piste.</p>
+<button id="b">Flug starten</button></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),c=$('c');
+let W,H,F,p,thr=0,sx=0,sy=0,rud=0,run=false,rings,got,note='',noteT=0,keys={};
+const R=[[0,60,900],[350,110,1500],[950,160,1600],[1400,120,1000],[1300,190,200],[800,130,-600],[250,90,-900],[0,60,-450]];
+const M=[[-500,900,300,220],[600,800,250,170],[900,2300,500,380],[-300,2200,400,260],[2100,900,450,330],[1800,-600,350,240],[-900,-200,400,300],[550,-100,200,120]];
+function reset(){p={x:0,y:3,z:0,h:0,pt:0,rl:0,v:0,air:false};thr=0;got=0;rings=R;setThr(0);note='';noteT=0}
+function setThr(t){thr=Math.max(0,Math.min(1,t));knob()}
+const V=THREE,ren=new V.WebGLRenderer({canvas:c,antialias:true,powerPreference:'high-performance'});
+ren.setPixelRatio(Math.min(devicePixelRatio||1,1.75));ren.shadowMap.enabled=true;ren.shadowMap.type=V.PCFSoftShadowMap;
+const scene=new V.Scene(),camera=new V.PerspectiveCamera(65,1,1,12000),sunDir=new V.Vector3(-.5,.3,.8).normalize();
+scene.fog=new V.FogExp2(0xe8a98a,.00022);
+function size(){W=c.clientWidth;H=c.clientHeight;ren.setSize(W,H,false);camera.aspect=W/H;camera.fov=W<H?80:62;camera.updateProjectionMatrix()}
+addEventListener('resize',size);
+const sky=new V.Mesh(new V.SphereGeometry(8000,32,16),new V.ShaderMaterial({side:V.BackSide,depthWrite:false,fog:false,uniforms:{s:{value:sunDir}},
+vertexShader:'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+fragmentShader:'varying vec3 d;uniform vec3 s;void main(){float h=max(d.y,0.);vec3 c=mix(vec3(.91,.66,.54),vec3(.45,.53,.76),smoothstep(0.,.18,h));c=mix(c,vec3(.07,.18,.42),smoothstep(.15,.8,h));float a=max(dot(normalize(d),s),0.);c+=vec3(1.,.55,.2)*pow(a,12.)*.45+vec3(1.,.9,.7)*smoothstep(.9990,.9996,a);gl_FragColor=vec4(c,1.);}'}));
+scene.add(sky,new V.HemisphereLight(0xaabfff,0x4a3a2a,.65));
+const sun=new V.DirectionalLight(0xffc48a,1.25);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-60,right:60,top:60,bottom:-60,far:900});scene.add(sun,sun.target);
+let seed=7;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
+const mat=(col,o)=>new V.MeshLambertMaterial(Object.assign({color:col},o));
+function mesh(geo,m,x,y,z,parent){const o=new V.Mesh(geo,m);o.position.set(x,y,z);(parent||scene).add(o);return o}
+const flat=(w,l,m,x,y,z)=>{const o=mesh(new V.PlaneGeometry(w,l),m,x,y,z);o.rotation.x=-Math.PI/2;o.receiveShadow=true;return o};
+const height=(x,z)=>M.reduce((m,[a,b,r,h])=>Math.max(m,h*Math.max(0,1-Math.hypot(x-a,z-b)/r)),0);
+const tg=new V.PlaneGeometry(12000,12000,200,200);tg.rotateX(-Math.PI/2);
+const pos=tg.attributes.position,cols=[],col=new V.Color();
+for(let i=0;i<pos.count;i++){const x=-pos.getX(i),z=pos.getZ(i),h=height(x,z),n=rnd();
+const y=h>0?h*(.9+n*.2):0;pos.setY(i,y);
+col.set(y>260+n*50?0xf4f1f5:y>150?0x6e6464:y>40?0x5d6a3c:0x4f7c38).offsetHSL((n-.5)*.02,0,(n-.5)*.07+Math.sin(x*.004)*Math.cos(z*.005)*.05);cols.push(col.r,col.g,col.b)}
+tg.setAttribute('color',new V.Float32BufferAttribute(cols,3));tg.computeVertexNormals();
+mesh(tg,new V.MeshPhongMaterial({vertexColors:true,flatShading:true,shininess:0}),0,0,0).receiveShadow=true;
+const water=new V.MeshPhongMaterial({color:0x1d4e78,specular:0xffc48a,shininess:90});
+[[500,500,260],[-800,1500,400],[1200,-100,300],[-300,-900,350]].forEach(([a,b,r])=>{const o=mesh(new V.CircleGeometry(r,48),water,-a,.6,b);o.rotation.x=-Math.PI/2});
+flat(64,790,mat(0x2c3036),0,1,310);
+const white=new V.MeshBasicMaterial({color:0xffffff}),lamp=new V.MeshBasicMaterial({color:0xffd27a}),lg=new V.SphereGeometry(.8,6,4);
+for(let z=-60;z<680;z+=45){flat(2,22,white,0,1.3,z);mesh(lg,lamp,34,1.5,z);mesh(lg,lamp,-34,1.5,z)}
+[-55,-90,-125].forEach((z,i)=>{const o=mesh(new V.BoxGeometry(30,14+i*3,28),mat([0xc9563c,0xd9d4cc,0x7d8894][i]),75,8,z+i*5+150);o.castShadow=true});
+const N=2600,trees=new V.InstancedMesh(new V.ConeGeometry(5,17,6),mat(0xffffff),N),d=new V.Object3D();
+for(let i=0;i<N;){const x=rnd()*4400-1700,z=rnd()*4400-1800,y=height(x,z);
+if((Math.abs(x)<120&&z>-200&&z<850)||y>140||[[500,500,270],[-800,1500,410],[1200,-100,310],[-300,-900,360]].some(([a,b,r])=>Math.hypot(x-a,z-b)<r))continue;
+const s=.6+rnd()*.8;d.position.set(-x,y+7*s,z);d.scale.setScalar(s);d.updateMatrix();trees.setMatrixAt(i,d.matrix);trees.setColorAt(i,col.setHSL(.27+rnd()*.08,.45,.16+rnd()*.12));i++}
+scene.add(trees);
+const cv=document.createElement('canvas');cv.width=cv.height=128;const q=cv.getContext('2d'),g=q.createRadialGradient(64,64,0,64,64,64);
+g.addColorStop(0,'rgba(255,236,225,.85)');g.addColorStop(.5,'rgba(255,210,200,.4)');g.addColorStop(1,'rgba(255,200,200,0)');q.fillStyle=g;q.fillRect(0,0,128,128);
+const cm=new V.SpriteMaterial({map:new V.CanvasTexture(cv),depthWrite:false});
+for(let i=0;i<45;i++){const x=rnd()*7000-3500,z=rnd()*7000-3000,y=330+rnd()*300;for(let j=0;j<5;j++){const s=new V.Sprite(cm);s.position.set(x+j*55-110,y+rnd()*35,z+rnd()*90);s.scale.set(170+rnd()*120,90+rnd()*60,1);scene.add(s)}}
+const tm=R.map((r,i)=>{const o=mesh(new V.TorusGeometry(35,2.2,10,48),new V.MeshBasicMaterial({transparent:true}),-r[0],r[1],r[2]),b=i?R[i-1]:[0,0,0];o.rotation.y=Math.atan2(b[0]-r[0],r[2]-b[2]);return o});
+const plane=new V.Group();plane.rotation.order='YXZ';scene.add(plane);
+const red=new V.MeshPhongMaterial({color:0xd8362c,shininess:80}),cream=new V.MeshPhongMaterial({color:0xf5efe2,shininess:80}),dark=mat(0x1a1e24);
+const part=(geo,m,x,y,z)=>{const o=mesh(geo,m,x,y,z,plane);o.castShadow=true;return o},box=(w,h,l)=>new V.BoxGeometry(w,h,l);
+part(new V.CylinderGeometry(.75,.25,6,16),red,0,0,-.5).rotation.x=Math.PI/2;
+part(new V.CylinderGeometry(.55,.75,1,16),cream,0,0,3).rotation.x=Math.PI/2;
+part(new V.SphereGeometry(.62,16,12),new V.MeshPhongMaterial({color:0x223a55,specular:0xffffff,shininess:120}),0,.55,.6).scale.set(1,.8,1.8);
+part(box(11,.16,1.6),cream,0,.05,.8);[-5,5].forEach(x=>part(box(1.1,.2,1.65),red,x,.06,.8));
+part(box(3.8,.12,.9),cream,0,.15,-3);part(box(.14,1.5,1),red,0,.9,-3.1);
+[-1.2,1.2,0].forEach((x,i)=>part(new V.CylinderGeometry(.35,.35,.25,12),dark,x,-1.25,i<2?.9:-2.6).rotation.z=Math.PI/2);
+const prop=part(box(3,.22,.1),dark,0,0,3.65);
+let spin=0;
+function draw(){
+const fx=-Math.sin(p.h),fz=Math.cos(p.h),pl=plane.position.set(-p.x,p.y-1.4,p.z);
+plane.rotation.set(-p.pt,-p.h,p.rl);prop.rotation.z=spin+=.15+thr*.9;
+camera.position.set(pl.x-fx*17,pl.y+5-Math.sin(p.pt)*9,pl.z-fz*17);
+camera.lookAt(pl.x+fx*14,pl.y+1.5+Math.sin(p.pt)*10,pl.z+fz*14);camera.rotateZ(-p.rl*.45);
+sky.position.copy(camera.position);sun.target.position.copy(pl);sun.position.copy(pl).addScaledVector(sunDir,400);
+tm.forEach((o,i)=>{o.visible=i>=got;o.material.color.set(i==got?0xffc421:0xbfe8ff);o.material.opacity=i==got?1:.4;o.scale.setScalar(i==got?1+Math.sin(performance.now()/200)*.05:1)});
+ren.render(scene,camera)}
+function end(title,text){run=false;$('h').textContent=title;$('t').textContent=text;$('b').textContent='Neu starten';$('start').style.display='flex'}
+const onStrip=()=>Math.abs(p.x)<32&&p.z>-85&&p.z<705;
+function step(dt){
+const ix=sx+((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0)),iy=sy+((keys.ArrowDown?1:0)-(keys.ArrowUp?1:0));
+const yaw=rud+((keys.d?1:0)-(keys.a?1:0));
+if(keys.w)setThr(thr+dt*.6);if(keys.s)setThr(thr-dt*.6);
+p.v=Math.max(0,p.v+(thr*16-p.v*.17-Math.sin(p.pt)*9-(!p.air&&thr<.05?6:0))*dt);
+p.rl+=((p.air?ix*.9:0)-p.rl)*Math.min(1,dt*3);
+if(p.air||p.v>30)p.pt=Math.max(-.5,Math.min(.5,p.pt+iy*.6*dt));
+if(!iy)p.pt*=1-dt*.3;
+p.h+=p.air?9.8*Math.tan(p.rl)/Math.max(p.v,30)*1.6*dt:0;p.h+=yaw*(p.air?.35:.45)*dt*Math.min(1,p.v/10);
+const stall=p.air&&p.v<28;if(stall)p.pt=Math.max(-.5,p.pt-.3*dt);
+const vy=p.v*Math.sin(p.pt)-(stall?(28-p.v)*.8:0),h=p.v*Math.cos(p.pt)*dt;
+p.x+=Math.sin(p.h)*h;p.z+=Math.cos(p.h)*h;
+if(!p.air){if(p.v>30&&p.pt>.03){p.air=true}else{p.pt=Math.max(0,p.pt);if(!onStrip()&&p.v>15)return end('Von der Piste abgekommen','Lenke am Boden sanft mit dem Seitenruder (linker Knüppel) und bleib auf dem Asphalt.')}}
+if(p.air){p.y+=vy*dt;if(p.y<=3){p.y=3;
+if(!onStrip()||vy<-7||Math.abs(p.rl)>.3||p.pt<-.12)return end('Bruchlandung',onStrip()?'Lande flacher: Schub runter, Flügel gerade, kurz vor dem Boden leicht ziehen.':'Du hast neben der Piste aufgesetzt.');
+p.air=false;p.pt=0;note='Gelandet. Schub auf null zum Ausrollen.';noteT=4}}
+for(const[a,b,r,hh]of M){if(p.y<hh&&Math.hypot(p.x-a,p.z-b)<r*(1-p.y/hh))return end('Berg getroffen','Steig früher oder flieg außen herum.')}
+const t=rings[got];if(t&&Math.hypot(p.x-t[0],p.y-t[1],p.z-t[2])<40){got++;note=got<8?'Ring '+got+' geschafft':'Alle Ringe! Jetzt zurück und landen.';noteT=3}
+if(got==8&&!p.air&&p.v<3)end('Perfekter Flug','Alle 8 Ringe und sicher gelandet.')}
+function hud(dt){
+$('v').textContent=Math.round(p.v*3.6);$('a').textContent=Math.round(p.y-3)+' m';$('r').textContent=got+'/8';
+const arrow=(a,b)=>'↑↗→↘↓↙←↖'[(Math.round((Math.atan2(a-p.x,b-p.z)-p.h)/.785)%8+8)%8];
+$('d').textContent=arrow(0,0)+' '+(Math.hypot(p.x,p.z)/1000).toFixed(1)+' km';
+noteT-=dt;const t=rings[got];
+$('msg').textContent=p.air&&p.v<31?'Zu langsam! Mehr Schub, Nase runter':noteT>0?note:t?'Nächster Ring '+arrow(t[0],t[2])+' in '+Math.round(t[1]-3)+' m Höhe':'Zur Piste und landen'}
+let last=0;function loop(n){const dt=Math.min(.05,(n-last)/1000);last=n;if(run){step(dt);hud(dt)}draw();requestAnimationFrame(loop)}
+function drag(el,move,up){let id=null;el.onpointerdown=e=>{id=e.pointerId;el.setPointerCapture(id);move(e)};el.onpointermove=e=>{if(e.pointerId===id)move(e)};el.onpointerup=el.onpointercancel=()=>{id=null;up&&up()}}
+function knob(){$('knob').style.transform=`translate(${sx*40}px,${sy*40}px)`;$('knobL').style.transform=`translate(${rud*40}px,${(.5-thr)*80}px)`}
+drag($('stick'),e=>{const r=$('stick').getBoundingClientRect(),k=v=>Math.max(-1,Math.min(1,v/50));sx=k(e.clientX-r.left-65);sy=k(e.clientY-r.top-65);knob()},()=>{sx=sy=0;knob()});
+drag($('thr'),e=>{const r=$('thr').getBoundingClientRect();rud=Math.max(-1,Math.min(1,(e.clientX-r.left-65)/50));setThr(.5-(e.clientY-r.top-65)/80)},()=>{rud=0;knob()});
+onkeydown=e=>keys[e.key]=true;onkeyup=e=>keys[e.key]=false;
+$('b').onclick=()=>{reset();$('start').style.display='none';run=true};
+size();reset();requestAnimationFrame(loop);
+</script></body></html>
